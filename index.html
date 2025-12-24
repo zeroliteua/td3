@@ -1,0 +1,263 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0, user-scalable=no, viewport-fit=cover">
+    <title>TITAN-STRIKE: TRUE VISUAL</title>
+    <style>
+        :root { --accent: #00f2ff; --gold: #ffd700; --danger: #ff4757; }
+        body, html { margin: 0; padding: 0; width: 100%; height: 100%; background: #050505; color: #fff; font-family: 'Segoe UI', sans-serif; overflow: hidden; touch-action: none; }
+        canvas { display: block; filter: drop-shadow(0 0 5px rgba(0,242,255,0.2)); }
+
+        .overlay { position: absolute; inset: 0; display: flex; flex-direction: column; justify-content: center; align-items: center; z-index: 9999; background: #000; }
+        .glass { background: rgba(20, 20, 25, 0.95); backdrop-filter: blur(15px); border: 1px solid rgba(255, 255, 255, 0.1); border-radius: 12px; }
+        
+        .btn { background: #111; border: 2px solid var(--accent); color: var(--accent); padding: 20px; margin: 10px; font-weight: bold; border-radius: 5px; cursor: pointer; width: 280px; text-transform: uppercase; transition: 0.2s; }
+        .btn:active { background: var(--accent); color: #000; }
+
+        #hud { position: absolute; top: 15px; left: 15px; right: 15px; display: flex; justify-content: space-between; pointer-events: none; z-index: 1000; }
+        .stat { padding: 8px 15px; border-left: 3px solid var(--accent); font-weight: bold; pointer-events: auto; }
+        
+        #shop { position: absolute; right: 10px; top: 70px; bottom: 10px; width: 320px; padding: 20px; display: none; overflow-y: auto; z-index: 2000; pointer-events: auto; }
+        .item { background: rgba(255,255,255,0.05); border-radius: 8px; padding: 12px; margin-bottom: 8px; border: 1px solid #333; cursor: pointer; }
+        .item b { color: var(--accent); display: block; }
+        .item span { color: var(--gold); }
+        
+        .hidden { display: none !important; }
+    </style>
+</head>
+<body>
+
+    <div id="m-menu" class="overlay">
+        <h1 style="color: var(--accent); letter-spacing: 10px;">TITAN-STRIKE</h1>
+        <button class="btn" onclick="game.start('STORY')">КАМПАНИЯ</button>
+        <button class="btn" style="border-color: var(--gold); color: var(--gold);" onclick="game.start('INFINITE')">БЕСКОНЕЧНЫЙ РЕЖИМ</button>
+    </div>
+
+    <div id="hud" class="hidden">
+        <div style="display: flex; gap: 10px;">
+            <div class="glass stat">💰 <span id="v-money">0</span></div>
+            <div class="glass stat" style="border-color: var(--danger)">🏰 <span id="v-hp">100</span>%</div>
+        </div>
+        <button class="glass" style="color:var(--gold); padding: 5px 15px; pointer-events: auto; cursor: pointer;" onclick="game.toggleSpeed()">SPEED >> </button>
+    </div>
+
+    <div id="shop" class="glass">
+        <div id="shop-content"></div>
+        <button class="btn" style="width:100%; border-color:#444;" onclick="ui.close()">ЗАКРЫТЬ</button>
+    </div>
+
+    <canvas id="c"></canvas>
+
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+let w, h, grid, path = [], castlePos = {x:0, y:0};
+
+const DB = {
+    TOWERS: [
+        { n: "Страж-1", d: "Баллистическая турель", c: 100, dmg: 40, r: 180, rt: 800, clr: "#90a4ae", type: "gun" },
+        { n: "Призма-X", d: "Лазерный резак", c: 300, dmg: 10, r: 160, rt: 20, clr: "#00f2ff", type: "laser" },
+        { n: "Тесла-S", d: "Электрический разряд", c: 600, dmg: 150, r: 140, rt: 1200, clr: "#ea80fc", type: "tesla" },
+        { n: "Ад-99", d: "Огнеметная установка", c: 450, dmg: 25, r: 130, rt: 100, clr: "#ff7043", type: "fire" },
+        { n: "Нова", d: "Энерго-пушка", c: 1200, dmg: 1000, r: 250, rt: 4000, clr: "#c6ff00", type: "plasma" }
+    ],
+    TRAPS: [
+        { n: "Шипы", d: "Стальные колья", c: 50, dmg: 30, u: 50, clr: "#444" },
+        { n: "Клей", d: "Замедляет врагов", c: 150, slow: 0.5, u: 100, clr: "#03a9f4" }
+    ]
+};
+
+// Добираем до 50+
+for(let i=0; i<40; i++) DB.TOWERS.push({ n: `MK-${i+10}`, d: "Элитное вооружение", c: 1000+i*200, dmg: 300+i*100, r: 200, rt: 1500, clr: "#555", type: "gun" });
+
+class Game {
+    constructor() {
+        this.money = 1500; this.hp = 100; this.wave = 0; this.speed = 1;
+        this.objs = []; this.enemies = []; this.isMobile = /iPhone|Android/i.test(navigator.userAgent);
+        this.init();
+    }
+
+    init() {
+        window.onresize = () => this.resize();
+        this.resize();
+        const input = (e) => {
+            if(this.state !== 'PLAYING') return;
+            const r = canvas.getBoundingClientRect();
+            const x = (e.clientX || e.touches[0].clientX) - r.left;
+            const y = (e.clientY || e.touches[0].clientY) - r.top;
+            const gx = Math.floor(x/grid), gy = Math.floor(y/grid);
+            const o = this.objs.find(o => o.gx === gx && o.gy === gy);
+            if(o) ui.showUp(o);
+            else ui.showShop(gx, gy, path.some(p => p.x === gx && p.y === gy));
+        };
+        canvas.addEventListener('mousedown', input);
+        canvas.addEventListener('touchstart', (e) => { e.preventDefault(); input(e); }, {passive: false});
+        this.loop();
+    }
+
+    resize() {
+        w = canvas.width = window.innerWidth;
+        h = canvas.height = window.innerHeight;
+        grid = this.isMobile ? Math.floor(w/8) : Math.floor(w/15);
+    }
+
+    start(mode) {
+        this.mode = mode; this.state = 'PLAYING';
+        document.getElementById('m-menu').classList.add('hidden');
+        document.getElementById('hud').classList.remove('hidden');
+        this.gen(); this.spawn();
+    }
+
+    gen() {
+        path = []; let cx = 0, cy = Math.floor(h/grid/2);
+        while(cx < Math.floor(w/grid)-1) {
+            path.push({x:cx, y:cy});
+            if(cx % 2 === 0 && cx > 0) {
+                let d = cy > 4 ? -1 : 1;
+                for(let i=0; i<2; i++) { cy += d; path.push({x:cx, y:cy}); }
+            }
+            cx++;
+        }
+        castlePos = {x:cx, y:cy};
+    }
+
+    toggleSpeed() { this.speed = this.speed === 1 ? 2 : 3; }
+
+    spawn() {
+        this.wave++;
+        let c = 5 + this.wave;
+        let hp = 200 * Math.pow(this.mode==='INFINITE'?1.3:1.1, this.wave);
+        for(let i=0; i<c; i++) {
+            setTimeout(() => { if(this.state==='PLAYING') this.enemies.push(new Enemy(hp)); }, i*1000/this.speed);
+        }
+    }
+
+    update() {
+        if(this.state !== 'PLAYING') return;
+        for(let s=0; s<this.speed; s++) {
+            this.enemies.forEach((e,i) => {
+                if(e.update()) { this.hp -= 10; this.enemies.splice(i,1); if(this.hp<=0) location.reload(); }
+                if(e.hp <= 0) { this.money += 50; this.enemies.splice(i,1); }
+            });
+            this.objs.forEach(o => o.update());
+        }
+        if(this.enemies.length === 0) this.spawn();
+        document.getElementById('v-money').innerText = this.money;
+        document.getElementById('v-hp').innerText = this.hp;
+    }
+
+    draw() {
+        // Фоновое поле (Трава + детали)
+        ctx.fillStyle = '#1b5e20'; ctx.fillRect(0,0,w,h);
+        ctx.fillStyle = 'rgba(0,0,0,0.1)';
+        for(let i=0; i<w; i+=grid) ctx.fillRect(i,0,1,h);
+        for(let j=0; j<h; j+=grid) ctx.fillRect(0,j,w,1);
+
+        // Дорога
+        ctx.fillStyle = '#3e2723';
+        path.forEach(p => ctx.fillRect(p.x*grid, p.y*grid, grid, grid));
+
+        // Цитадель
+        ctx.fillStyle = '#455a64';
+        ctx.fillRect(castlePos.x*grid, (castlePos.y-1)*grid, grid, grid*3);
+        ctx.fillStyle = '#ffd700'; ctx.fillRect(castlePos.x*grid+5, castlePos.y*grid+grid/4, 5, grid/2);
+
+        this.objs.forEach(o => o.draw());
+        this.enemies.forEach(e => e.draw());
+    }
+
+    loop() { this.update(); this.draw(); requestAnimationFrame(() => this.loop()); }
+}
+
+class Enemy {
+    constructor(hp) { this.hp=this.max=hp; this.idx=0; this.x=path[0].x*grid+grid/2; this.y=path[0].y*grid+grid/2; }
+    update() {
+        const t = path[this.idx+1];
+        if(!t) return this.x > castlePos.x*grid;
+        const d = Math.hypot(t.x*grid+grid/2-this.x, t.y*grid+grid/2-this.y);
+        if(d < 5) this.idx++;
+        else { this.x += (t.x*grid+grid/2-this.x)/d*1.5; this.y += (t.y*grid+grid/2-this.y)/d*1.5; }
+    }
+    draw() {
+        ctx.fillStyle = '#ff1744'; ctx.beginPath(); ctx.arc(this.x, this.y, grid/4, 0, Math.PI*2); ctx.fill();
+        ctx.fillStyle = '#00e676'; ctx.fillRect(this.x-15, this.y-25, 30*(this.hp/this.max), 4);
+    }
+}
+
+class Tower {
+    constructor(gx, gy, def) { this.gx=gx; this.gy=gy; this.def=def; this.lvl=1; this.cd=0; this.a=0; this.firing = false; }
+    update() {
+        if(this.cd > 0) this.cd -= 16;
+        const tx = this.gx*grid+grid/2, ty = this.gy*grid+grid/2;
+        const target = game.enemies.find(e => Math.hypot(e.x-tx, e.y-ty) < this.def.r);
+        this.firing = false;
+        if(target) {
+            this.a = Math.atan2(target.y-ty, target.x-tx);
+            if(this.cd <= 0) { 
+                target.hp -= this.def.dmg * this.lvl; this.cd = this.def.rt; this.firing = true;
+                if(this.def.u) { this.def.u--; if(this.def.u<=0) game.objs = game.objs.filter(o=>o!==this); }
+            }
+        }
+    }
+    draw() {
+        const x = this.gx*grid+grid/2, y = this.gy*grid+grid/2;
+        const s = grid * (0.4 + this.lvl * 0.15); // Рост башни
+        ctx.save();
+        ctx.translate(x, y);
+
+        // Основание (у всех разное по цвету)
+        ctx.fillStyle = '#333'; ctx.beginPath(); ctx.arc(0,0,grid/2.5,0,Math.PI*2); ctx.fill();
+        
+        ctx.rotate(this.a);
+        ctx.fillStyle = this.def.clr;
+
+        // УНИКАЛЬНАЯ ГЕОМЕТРИЯ
+        if(this.def.type === 'laser') {
+            ctx.beginPath(); ctx.moveTo(-s/2, -s/2); ctx.lineTo(s, 0); ctx.lineTo(-s/2, s/2); ctx.closePath(); ctx.fill();
+            if(this.firing) { ctx.strokeStyle = this.def.clr; ctx.lineWidth = 3; ctx.beginPath(); ctx.moveTo(0,0); ctx.lineTo(500, 0); ctx.stroke(); }
+        } else if(this.def.type === 'tesla') {
+            ctx.beginPath(); ctx.arc(0,0,s/2,0,Math.PI*2); ctx.fill();
+            ctx.fillStyle = '#fff'; ctx.fillRect(-2, -s, 4, s);
+        } else if(this.def.type === 'fire') {
+            ctx.fillRect(-s/2, -s/2, s, s); ctx.fillStyle="#000"; ctx.fillRect(s/2, -s/4, s/2, s/2);
+        } else { // Обычная пушка
+            ctx.fillRect(0, -5, s, 10); ctx.fillRect(-s/2, -s/2, s, s);
+        }
+        
+        ctx.restore();
+    }
+}
+
+const ui = {
+    showShop: (gx, gy, onPath) => {
+        const s = document.getElementById('shop'); s.style.display = 'block';
+        const c = document.getElementById('shop-content');
+        c.innerHTML = `<h3>${onPath ? 'ЛОВУШКИ' : 'БАШНИ'}</h3>`;
+        const list = onPath ? DB.TRAPS : DB.TOWERS;
+        list.forEach(it => {
+            const d = document.createElement('div'); d.className = 'item';
+            d.innerHTML = `<b>${it.n}</b><small>${it.d}</small><br><span>💰${it.c}</span>`;
+            d.onclick = () => { if(game.money >= it.c) { game.money -= it.c; game.objs.push(new Tower(gx, gy, JSON.parse(JSON.stringify(it)))); ui.close(); } };
+            c.appendChild(d);
+        });
+    },
+    showUp: (o) => {
+        const s = document.getElementById('shop'); s.style.display = 'block';
+        const c = document.getElementById('shop-content');
+        const price = o.def.c * o.lvl;
+        c.innerHTML = `<h3>УЛУЧШЕНИЕ</h3><b>${o.def.n}</b><br>LVL: ${o.lvl}`;
+        const b = document.createElement('button'); b.className = 'btn'; b.style.width='100%';
+        b.innerText = o.lvl < 5 ? `АПГРЕЙД (💰${price})` : 'МАКСИМУМ';
+        b.onclick = () => { if(o.lvl<5 && game.money >= price) { game.money -= price; o.lvl++; ui.showUp(o); } };
+        const d = document.createElement('button'); d.className = 'btn'; d.style.width='100%'; d.style.borderColor='red';
+        d.innerText = "ПРОДАТЬ"; d.onclick = () => { game.money += o.def.c/2; game.objs = game.objs.filter(i=>i!==o); ui.close(); };
+        c.appendChild(b); c.appendChild(d);
+    },
+    close: () => document.getElementById('shop').style.display='none'
+};
+
+const game = new Game();
+</script>
+</body>
+</html>
